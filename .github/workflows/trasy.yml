@@ -1,0 +1,56 @@
+# Každou noc spočítá trasy linek IDS JMK po silnicích a kolejích (pfaedle + OpenStreetMap)
+# a zveřejní je jako soubor trasy.txt.gz ve vydání (release) "trasy".
+name: Trasy linek
+
+on:
+  schedule:
+    - cron: "17 1 * * *"   # každý den 2:17 (v létě 3:17) českého času
+  workflow_dispatch:         # ruční spuštění tlačítkem "Run workflow"
+
+permissions:
+  contents: write            # kvůli nahrání souboru do vydání
+
+jobs:
+  trasy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Nástroje
+        run: sudo apt-get update && sudo apt-get install -y osmium-tool
+
+      - name: Jízdní řád IDS JMK (GTFS)
+        run: |
+          mkdir -p data out
+          curl -fL --retry 3 -o data/gtfs.zip https://files.mobilitydatabase.org/mdb-2155/latest.zip
+
+      - name: Mapa OpenStreetMap (Jihomoravský kraj a okolí)
+        run: |
+          curl -fL --retry 3 -o cz.osm.pbf https://download.geofabrik.de/europe/czech-republic-latest.osm.pbf
+          # jen oblast IDS JMK a jen to, co potřebuje doprava (silnice, koleje, zastávky, linky)
+          osmium extract -b 15.4,48.6,17.8,49.75 cz.osm.pbf -o jmk.osm.pbf
+          osmium tags-filter jmk.osm.pbf nwr/highway nwr/railway nwr/public_transport nwr/route r/type=route -o data/jmk.osm
+          rm cz.osm.pbf jmk.osm.pbf
+          ls -lh data
+
+      - name: Výpočet tras (pfaedle)
+        run: |
+          docker run --rm \
+            --volume "$PWD/data:/data" \
+            --volume "$PWD/out:/gtfs-out" \
+            ghcr.io/ad-freiburg/pfaedle:latest \
+            -D -x /data/jmk.osm -i /data/gtfs.zip
+          ls -lh out
+
+      - name: Úseky mezi zastávkami
+        run: python3 skript/useky.py out trasy.txt.gz
+
+      - name: Zveřejnění
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view trasy > /dev/null 2>&1 || gh release create trasy \
+            --title "Trasy linek" \
+            --notes "Automaticky generované trasy linek IDS JMK. Mapová data © přispěvatelé OpenStreetMap (ODbL), jízdní řád © KORDIS JMK (CC BY 4.0)."
+          gh release upload trasy trasy.txt.gz --clobber
