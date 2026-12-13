@@ -34,6 +34,9 @@ jobs:
           rm cz.osm.pbf jmk.osm.pbf
           ls -lh data
 
+      - name: Trolejbusy jako autobusy (jinak je pfaedle nenajde po silnicích)
+        run: python3 skript/trolejbusy.py data/gtfs.zip
+
       - name: Výpočet tras (pfaedle)
         run: |
           docker run --rm \
