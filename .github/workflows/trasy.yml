@@ -39,7 +39,7 @@ jobs:
       # poslední úspěšně stažená vstupní data (záloha, kdyby servery nešly)
       - name: Mezipaměť vstupních dat
         id: cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: zaloha
           key: vstupy-${{ github.run_id }}
@@ -95,7 +95,7 @@ jobs:
           ls -lh data zaloha
 
       - name: Uložení vstupních dat do mezipaměti
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: zaloha
           key: vstupy-${{ github.run_id }}
@@ -122,7 +122,7 @@ jobs:
       # mapa chybějících a podezřele rovných úseků – ke stažení v souhrnu běhu (Artifacts)
       - name: Kontrolní mapa (příloha běhu)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: kontrola
           path: kontrola.geojson
