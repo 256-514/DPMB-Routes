@@ -116,8 +116,18 @@ jobs:
             -D -x /data/jmk.osm -i /data/gtfs.zip
           ls -lh out
 
-      - name: Úseky mezi zastávkami
-        run: python3 skript/useky.py out trasy.txt.gz
+      - name: Úseky mezi zastávkami (+ kontrola)
+        run: python3 skript/useky.py out trasy.txt.gz kontrola.geojson
+
+      # mapa chybějících a podezřele rovných úseků – ke stažení v souhrnu běhu (Artifacts)
+      - name: Kontrolní mapa (příloha běhu)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kontrola
+          path: kontrola.geojson
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Kontrola úplnosti (dobrý soubor nepřepíšeme horším)
         env:
