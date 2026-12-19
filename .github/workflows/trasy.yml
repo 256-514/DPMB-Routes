@@ -1,44 +1,114 @@
-# Každou noc spočítá trasy linek IDS JMK po silnicích a kolejích (pfaedle + OpenStreetMap)
+# Spočítá trasy linek IDS JMK po silnicích a kolejích (pfaedle + OpenStreetMap)
 # a zveřejní je jako soubor trasy.txt.gz ve vydání (release) "trasy".
+#
+# Spolehlivost:
+#  - běží 2× denně; když jeden běh selže, druhý to dožene (appka mezitím používá poslední soubor)
+#  - každé stahování: několik pokusů s čekáním + záložní server
+#  - když vše selže, použije se poslední úspěšně stažená data z mezipaměti GitHubu
+#  - nový soubor se zveřejní jen tehdy, když je úplný (nepřepíše dobrý soubor horším)
 name: Trasy linek
 
 on:
   schedule:
-    - cron: "17 1 * * *"   # každý den 2:17 (v létě 3:17) českého času
-  workflow_dispatch:         # ruční spuštění tlačítkem "Run workflow"
+    - cron: "17 1 * * *"    # 2:17 (v létě 3:17) českého času
+    - cron: "17 13 * * *"   # 14:17 (v létě 15:17) – záložní běh
+  workflow_dispatch:
 
 permissions:
-  contents: write            # kvůli nahrání souboru do vydání
+  contents: write
+
+concurrency:
+  group: trasy
+  cancel-in-progress: false
 
 jobs:
   trasy:
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Nástroje
-        run: sudo apt-get update && sudo apt-get install -y osmium-tool
-
-      - name: Jízdní řád IDS JMK (GTFS)
         run: |
-          mkdir -p data out
-          curl -fL --retry 3 -o data/gtfs.zip https://files.mobilitydatabase.org/mdb-2155/latest.zip
+          for i in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y osmium-tool && exit 0
+            sleep 60
+          done
+          exit 1
 
-      - name: Mapa OpenStreetMap (Jihomoravský kraj a okolí)
+      # poslední úspěšně stažená vstupní data (záloha, kdyby servery nešly)
+      - name: Mezipaměť vstupních dat
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: zaloha
+          key: vstupy-${{ github.run_id }}
+          restore-keys: vstupy-
+
+      - name: Stažení vstupních dat
         run: |
-          curl -fL --retry 3 -o cz.osm.pbf https://download.geofabrik.de/europe/czech-republic-latest.osm.pbf
-          # jen oblast IDS JMK a jen to, co potřebuje doprava (silnice, koleje, zastávky, linky)
-          osmium extract -b 15.4,48.6,17.8,49.75 cz.osm.pbf -o jmk.osm.pbf
-          osmium tags-filter jmk.osm.pbf nwr/highway nwr/railway nwr/public_transport nwr/route r/type=route -o data/jmk.osm
-          rm cz.osm.pbf jmk.osm.pbf
-          ls -lh data
+          mkdir -p data out zaloha
+
+          # stáhne soubor z prvního funkčního zdroje; každý zkouší 5×, mezi pokusy čeká
+          stahni() {
+            cil="$1"; shift
+            for url in "$@"; do
+              echo "Stahuji $url"
+              if curl -fL --retry 5 --retry-all-errors --retry-delay 60 \
+                      --connect-timeout 30 --max-time 1800 -o "$cil" "$url"; then
+                return 0
+              fi
+              echo "::warning::Zdroj $url nefunguje, zkouším další"
+            done
+            return 1
+          }
+
+          # jízdní řád IDS JMK
+          if stahni data/gtfs.zip https://files.mobilitydatabase.org/mdb-2155/latest.zip \
+             && unzip -tq data/gtfs.zip; then
+            cp data/gtfs.zip zaloha/gtfs.zip
+          elif [ -f zaloha/gtfs.zip ]; then
+            echo "::warning::Jízdní řád nejde stáhnout – použiji poslední zálohu"
+            cp zaloha/gtfs.zip data/gtfs.zip
+          else
+            echo "::error::Jízdní řád nejde stáhnout a není záloha"; exit 1
+          fi
+
+          # mapa OpenStreetMap (Česko) – Geofabrik, záložně openstreetmap.fr
+          if stahni cz.osm.pbf \
+               https://download.geofabrik.de/europe/czech-republic-latest.osm.pbf \
+               https://download.openstreetmap.fr/extracts/europe/czech_republic-latest.osm.pbf \
+             && osmium fileinfo cz.osm.pbf > /dev/null; then
+            # jen oblast IDS JMK
+            osmium extract -b 15.4,48.6,17.8,49.75 cz.osm.pbf -o zaloha/jmk.osm.pbf --overwrite
+            rm cz.osm.pbf
+          elif [ -f zaloha/jmk.osm.pbf ]; then
+            echo "::warning::Mapa nejde stáhnout – použiji poslední zálohu"
+          else
+            echo "::error::Mapa nejde stáhnout a není záloha"; exit 1
+          fi
+
+          # jen to, co potřebuje doprava (silnice, koleje, zastávky, linky)
+          osmium tags-filter zaloha/jmk.osm.pbf \
+            nwr/highway nwr/railway nwr/public_transport nwr/route r/type=route \
+            -o data/jmk.osm --overwrite
+          ls -lh data zaloha
+
+      - name: Uložení vstupních dat do mezipaměti
+        uses: actions/cache/save@v4
+        with:
+          path: zaloha
+          key: vstupy-${{ github.run_id }}
 
       - name: Trolejbusy jako autobusy (jinak je pfaedle nenajde po silnicích)
         run: python3 skript/trolejbusy.py data/gtfs.zip
 
       - name: Výpočet tras (pfaedle)
         run: |
+          for i in 1 2 3; do
+            docker pull ghcr.io/ad-freiburg/pfaedle:latest && break
+            sleep 60
+          done
           docker run --rm \
             --volume "$PWD/data:/data" \
             --volume "$PWD/out:/gtfs-out" \
@@ -49,6 +119,24 @@ jobs:
       - name: Úseky mezi zastávkami
         run: python3 skript/useky.py out trasy.txt.gz
 
+      - name: Kontrola úplnosti (dobrý soubor nepřepíšeme horším)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          nove=$(zcat trasy.txt.gz | wc -l)
+          echo "Nový soubor: $nove úseků"
+          if [ "$nove" -lt 5000 ]; then
+            echo "::error::Příliš málo úseků ($nove) – nezveřejňuji"; exit 1
+          fi
+          if gh release download trasy --pattern trasy.txt.gz --output stary.txt.gz 2> /dev/null; then
+            stary=$(zcat stary.txt.gz | wc -l)
+            echo "Dosavadní soubor: $stary úseků"
+            # nový musí mít aspoň 90 % úseků dosavadního
+            if [ $((nove * 10)) -lt $((stary * 9)) ]; then
+              echo "::error::Nový soubor je výrazně menší než dosavadní – nezveřejňuji"; exit 1
+            fi
+          fi
+
       - name: Zveřejnění
         env:
           GH_TOKEN: ${{ github.token }}
@@ -56,4 +144,8 @@ jobs:
           gh release view trasy > /dev/null 2>&1 || gh release create trasy \
             --title "Trasy linek" \
             --notes "Automaticky generované trasy linek IDS JMK. Mapová data © přispěvatelé OpenStreetMap (ODbL), jízdní řád © KORDIS JMK (CC BY 4.0)."
-          gh release upload trasy trasy.txt.gz --clobber
+          for i in 1 2 3; do
+            gh release upload trasy trasy.txt.gz --clobber && exit 0
+            sleep 30
+          done
+          exit 1
