@@ -1,0 +1,122 @@
+# Vyrobí z jízdního řádu IDS JMK (GTFS) malou databázi pro appku Odjezdy
+# a zveřejní ji jako jizdni_rad.db.gz ve vydání (release) "jizdni-rad".
+#
+# Spolehlivost:
+#  - běží 2× denně; když jeden běh selže, druhý to dožene (appka mezitím používá poslední databázi)
+#  - stahování: několik pokusů s čekáním; když nejde, použije se poslední stažený jízdní řád
+#  - nová databáze se zveřejní jen tehdy, když projde kontrolou (nepřepíše dobrou horší)
+#  - když se obsah nezměnil, nic se nenahrává (telefony nestahují zbytečně)
+name: Jízdní řád
+
+on:
+  schedule:
+    - cron: "47 2 * * *"    # 3:47 (v létě 4:47) českého času
+    - cron: "47 14 * * *"   # 15:47 (v létě 16:47) – záložní běh
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: jizdni-rad
+  cancel-in-progress: false
+
+jobs:
+  jizdni-rad:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Mezipaměť jízdního řádu
+        uses: actions/cache/restore@v5
+        with:
+          path: zaloha
+          key: gtfs-${{ github.run_id }}
+          restore-keys: gtfs-
+
+      - name: Stažení jízdního řádu
+        run: |
+          mkdir -p zaloha
+          if curl -fL --retry 5 --retry-all-errors --retry-delay 60 --connect-timeout 30 --max-time 900 \
+                  -o gtfs.zip https://files.mobilitydatabase.org/mdb-2155/latest.zip \
+             && unzip -tq gtfs.zip; then
+            cp gtfs.zip zaloha/gtfs.zip
+          elif [ -f zaloha/gtfs.zip ]; then
+            echo "::warning::Jízdní řád nejde stáhnout – použiji poslední zálohu"
+            cp zaloha/gtfs.zip gtfs.zip
+          else
+            echo "::error::Jízdní řád nejde stáhnout a není záloha"; exit 1
+          fi
+
+      - name: Uložení do mezipaměti
+        uses: actions/cache/save@v5
+        with:
+          path: zaloha
+          key: gtfs-${{ github.run_id }}
+
+      - name: Výroba databáze
+        run: |
+          python3 skript/jizdni_rad.py gtfs.zip jizdni_rad.db
+          gzip -n -9 -c jizdni_rad.db > jizdni_rad.db.gz
+          sha256sum jizdni_rad.db | cut -d' ' -f1 > jizdni_rad.sha256
+          ls -lh jizdni_rad.db jizdni_rad.db.gz
+
+      - name: Kontrola (dobrou databázi nepřepíšeme horší)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import datetime as dt, sqlite3, sys
+          from zoneinfo import ZoneInfo
+          db = sqlite3.connect("jizdni_rad.db")
+          if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+              sys.exit("::error::Databáze je poškozená")
+          meta = dict(db.execute("SELECT k, v FROM meta"))
+          spoju = int(meta["spoju"])
+          dnes = int(dt.datetime.now(ZoneInfo("Europe/Prague")).strftime("%Y%m%d"))
+          print(f"Spojů: {spoju}, platí do: {meta['plati_do']}")
+          if spoju < 20000:
+              sys.exit(f"::error::Příliš málo spojů ({spoju}) – nezveřejňuji")
+          if int(meta["plati_do"]) < dnes:
+              sys.exit("::error::Jízdní řád už neplatí – nezveřejňuji")
+          for tabulka in ("stops", "routes", "vzory", "uzly", "calendar"):
+              if db.execute(f"SELECT COUNT(*) FROM {tabulka}").fetchone()[0] == 0:
+                  sys.exit(f"::error::Prázdná tabulka {tabulka} – nezveřejňuji")
+          with open("spoju.txt", "w") as f:
+              f.write(str(spoju))
+          PY
+
+          if gh release download jizdni-rad --pattern jizdni_rad.sha256 --output stary.sha256 2> /dev/null; then
+            if cmp -s jizdni_rad.sha256 stary.sha256; then
+              echo "Obsah se nezměnil – nic nenahrávám"
+              echo "BEZ_ZMENY=1" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          fi
+          if gh release download jizdni-rad --pattern jizdni_rad.db.gz --output stary.db.gz 2> /dev/null; then
+            gunzip -c stary.db.gz > stary.db
+            stary=$(python3 -c "import sqlite3; print(sqlite3.connect('stary.db').execute(\"SELECT v FROM meta WHERE k='spoju'\").fetchone()[0])")
+            nove=$(cat spoju.txt)
+            echo "Dosavadní databáze: $stary spojů"
+            # nová musí mít aspoň 70 % spojů dosavadní (svátky a prázdniny počet mění)
+            if [ $((nove * 10)) -lt $((stary * 7)) ]; then
+              echo "::error::Nová databáze je výrazně menší než dosavadní – nezveřejňuji"; exit 1
+            fi
+          fi
+
+      - name: Zveřejnění
+        if: env.BEZ_ZMENY != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view jizdni-rad > /dev/null 2>&1 || gh release create jizdni-rad \
+            --title "Jízdní řád" \
+            --notes "Automaticky generovaný jízdní řád IDS JMK pro appku Odjezdy. Data © KORDIS JMK (CC BY 4.0)."
+          for i in 1 2 3; do
+            # databáze první, kontrolní součet až po ní (appka se řídí databází)
+            gh release upload jizdni-rad jizdni_rad.db.gz --clobber \
+              && gh release upload jizdni-rad jizdni_rad.sha256 --clobber && exit 0
+            sleep 30
+          done
+          exit 1
