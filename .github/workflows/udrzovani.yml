@@ -1,0 +1,35 @@
+# Udržuje plánované běhy (trasy, jízdní řád) naživu.
+#
+# GitHub ve veřejném repu automaticky vypne workflow spouštěné podle času, když se v repu
+# 60 dní nic nezmění. Tento workflow jednou týdně zkontroluje datum posledního commitu
+# a když je starší než 50 dní, udělá prázdný commit – repo je tím „aktivní“ a nic se nevypne.
+name: Udržování
+
+on:
+  schedule:
+    - cron: "23 4 * * 1"    # každé pondělí 5:23 (v létě 6:23) českého času
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  udrzovani:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Prázdný commit, když se dlouho nic nezměnilo
+        run: |
+          posledni=$(git log -1 --format=%ct)
+          dni=$(( ( $(date +%s) - posledni ) / 86400 ))
+          echo "Poslední commit před $dni dny"
+          if [ "$dni" -lt 50 ]; then
+            echo "Není potřeba nic dělat"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --allow-empty -m "Udržování: plánované běhy zůstávají zapnuté"
+          git push
