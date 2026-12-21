@@ -40,13 +40,20 @@ jobs:
           mkdir -p zaloha
           if curl -fL --retry 5 --retry-all-errors --retry-delay 60 --connect-timeout 30 --max-time 900 \
                   -o gtfs.zip https://files.mobilitydatabase.org/mdb-2155/latest.zip \
-             && unzip -tq gtfs.zip; then
+             && python3 skript/kontrola_gtfs.py gtfs.zip; then
+            # do zálohy jen ověřený jízdní řád + datum stažení
             cp gtfs.zip zaloha/gtfs.zip
-          elif [ -f zaloha/gtfs.zip ]; then
-            echo "::warning::Jízdní řád nejde stáhnout – použiji poslední zálohu"
+            date +%s > zaloha/gtfs.datum
+          elif [ -f zaloha/gtfs.zip ] && python3 skript/kontrola_gtfs.py zaloha/gtfs.zip; then
+            # záloha jen na pár dní – pak raději chyba (e-mail), než tiše vydávat starý jízdní řád
+            stari=$(( ( $(date +%s) - $(cat zaloha/gtfs.datum 2>/dev/null || echo 0) ) / 86400 ))
+            if [ "$stari" -gt 2 ]; then
+              echo "::error::Jízdní řád nejde stáhnout už $stari dní – starou zálohu nezveřejňuji"; exit 1
+            fi
+            echo "::warning::Jízdní řád nejde stáhnout nebo je neúplný – použiji zálohu starou $stari dní"
             cp zaloha/gtfs.zip gtfs.zip
           else
-            echo "::error::Jízdní řád nejde stáhnout a není záloha"; exit 1
+            echo "::error::Jízdní řád nejde stáhnout a není platná záloha"; exit 1
           fi
 
       - name: Uložení do mezipaměti
