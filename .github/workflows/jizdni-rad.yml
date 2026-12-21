@@ -38,9 +38,25 @@ jobs:
       - name: Stažení jízdního řádu
         run: |
           mkdir -p zaloha
-          if curl -fL --retry 5 --retry-all-errors --retry-delay 60 --connect-timeout 30 --max-time 900 \
-                  -o gtfs.zip https://files.mobilitydatabase.org/mdb-2155/latest.zip \
-             && python3 skript/kontrola_gtfs.py gtfs.zip; then
+          # zdroje v pořadí: oficiální KORDIS (denně), zrcadlo MobilityData, data.brno.cz (týdně)
+          # použije se první, jehož data projdou kontrolou
+          stazeno=0
+          for url in \
+              https://kordis-jmk.cz/gtfs/gtfs.zip \
+              https://files.mobilitydatabase.org/mdb-2155/latest.zip \
+              https://www.arcgis.com/sharing/rest/content/items/379d2e9a7907460c8ca7fda1f3e84328/data
+          do
+            echo "Stahuji $url"
+            if curl -fL --retry 3 --retry-all-errors --retry-delay 30 --connect-timeout 30 --max-time 900 \
+                    -o gtfs.zip "$url" \
+               && python3 skript/kontrola_gtfs.py gtfs.zip; then
+              stazeno=1
+              echo "Použitý zdroj: $url" | tee -a "$GITHUB_STEP_SUMMARY"
+              break
+            fi
+            echo "::warning::Zdroj $url nefunguje nebo dává neúplná data"
+          done
+          if [ "$stazeno" = 1 ]; then
             # do zálohy jen ověřený jízdní řád + datum stažení
             cp gtfs.zip zaloha/gtfs.zip
             date +%s > zaloha/gtfs.datum
