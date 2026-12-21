@@ -65,10 +65,10 @@ jobs:
 
           # jízdní řád IDS JMK
           if stahni data/gtfs.zip https://files.mobilitydatabase.org/mdb-2155/latest.zip \
-             && unzip -tq data/gtfs.zip; then
+             && python3 skript/kontrola_gtfs.py data/gtfs.zip; then
             cp data/gtfs.zip zaloha/gtfs.zip
-          elif [ -f zaloha/gtfs.zip ]; then
-            echo "::warning::Jízdní řád nejde stáhnout – použiji poslední zálohu"
+          elif [ -f zaloha/gtfs.zip ] && python3 skript/kontrola_gtfs.py zaloha/gtfs.zip; then
+            echo "::warning::Jízdní řád nejde stáhnout nebo je neúplný – použiji poslední zálohu"
             cp zaloha/gtfs.zip data/gtfs.zip
           else
             echo "::error::Jízdní řád nejde stáhnout a není záloha"; exit 1
